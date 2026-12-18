@@ -16,10 +16,13 @@ import java.util.ArrayList;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
+
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
@@ -32,7 +35,7 @@ public class ImagePicker extends CordovaPlugin {
     private static final int PERMISSION_REQUEST_CODE = 100;
 
     private CallbackContext callbackContext;
-    
+
 
     public boolean execute(String action, final JSONArray args, final CallbackContext callbackContext) throws JSONException {
         this.callbackContext = callbackContext;
@@ -47,6 +50,17 @@ public class ImagePicker extends CordovaPlugin {
 
         } else if (ACTION_GET_PICTURES.equals(action)) {
             final JSONObject params = args.getJSONObject(0);
+
+            // NEW: API 33+ uses Photo Picker, no permission needed at all.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+              int max = 20;
+              if (params.has("maximumImagesCount")) {
+                max = params.getInt("maximumImagesCount");
+              }
+              launchPhotoPicker(max);
+              return true;
+            }
+
             final Intent imagePickerIntent = new Intent(cordova.getActivity(), MultiImageChooserActivity.class);
             int max = 20;
             int desiredWidth = 0;
@@ -105,19 +119,20 @@ public class ImagePicker extends CordovaPlugin {
 
     @SuppressLint("InlinedApi")
     private boolean hasReadPermission() {
-        String readImagePermission = Manifest.permission.READ_EXTERNAL_STORAGE;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            readImagePermission = Manifest.permission.READ_MEDIA_IMAGES;
+            return true;
         }
+        String readImagePermission = Manifest.permission.READ_EXTERNAL_STORAGE;
         return PackageManager.PERMISSION_GRANTED == ContextCompat.checkSelfPermission(this.cordova.getActivity(), readImagePermission);
     }
 
     @SuppressLint("InlinedApi")
     private void requestReadPermission() {
-        String readImagePermission = Manifest.permission.READ_EXTERNAL_STORAGE;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            readImagePermission = Manifest.permission.READ_MEDIA_IMAGES;
+          callbackContext.success();
+          return;
         }
+        String readImagePermission = Manifest.permission.READ_EXTERNAL_STORAGE;
         if (!hasReadPermission()) {
             ActivityCompat.requestPermissions(
                 this.cordova.getActivity(),
@@ -130,12 +145,29 @@ public class ImagePicker extends CordovaPlugin {
     }
 
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_CODE_PHOTO_PICKER) {
+          // NEW: handle Photo Picker result separately
+          ArrayList<String> uris = new ArrayList<>();
+          if (resultCode == Activity.RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+              ClipData clipData = data.getClipData();
+              for (int i = 0; i < clipData.getItemCount(); i++) {
+                uris.add(clipData.getItemAt(i).getUri().toString());
+              }
+            } else if (data.getData() != null) {
+              uris.add(data.getData().toString());
+            }
+          }
+          callbackContext.success(new JSONArray(uris));
+          return;
+        }
+
         if (resultCode == Activity.RESULT_OK && data != null) {
             int sync = data.getIntExtra("bigdata:synccode", -1);
             final Bundle bigData = ResultIPC.get().getLargeData(sync);
-      
+
             ArrayList<String> fileNames = bigData.getStringArrayList("MULTIPLEFILENAMES");
-    
+
             JSONArray res = new JSONArray(fileNames);
             callbackContext.success(res);
 
@@ -178,4 +210,19 @@ public class ImagePicker extends CordovaPlugin {
         }
     }
 */
+
+  private static final int REQUEST_CODE_PHOTO_PICKER = 1;
+
+  private void launchPhotoPicker(int max) {
+    Intent intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+    if (max > 1) {
+      int limit = 0;
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        limit = Math.min(max, MediaStore.getPickImagesMaxLimit());
+      }
+      intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, limit);
+    }
+    intent.setType("image/*");
+    cordova.startActivityForResult(this, intent, REQUEST_CODE_PHOTO_PICKER);
+  }
 }
